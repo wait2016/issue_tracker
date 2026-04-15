@@ -1,0 +1,315 @@
+import React, { useEffect, useState } from 'react';
+import { useNavigate } from 'react-router';
+import { useAuth } from '../context/AuthContext';
+import { Issue, IssueStatus } from '../types';
+import { issueApi, emailApi } from '../services/mockApi';
+import { Button } from '../components/ui/button';
+import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card';
+import { Badge } from '../components/ui/badge';
+import { 
+  Plus, 
+  AlertTriangle, 
+  Clock, 
+  CheckCircle, 
+  XCircle,
+  Mail,
+  TrendingUp,
+  LogOut,
+  Download
+} from 'lucide-react';
+import { toast } from 'sonner';
+import { formatDistanceToNow } from 'date-fns';
+import { zhCN } from 'date-fns/locale/zh-CN';
+import { exportJsonToExcel } from '../services/excelExport';
+
+export const Dashboard: React.FC = () => {
+  const { user, logout } = useAuth();
+  const navigate = useNavigate();
+  const [issues, setIssues] = useState<Issue[]>([]);
+  const [isLoading, setIsLoading] = useState(true);
+  const [filter, setFilter] = useState<'all' | 'my'>('all');
+
+  useEffect(() => {
+    loadIssues();
+  }, [filter, user]);
+
+  const loadIssues = async () => {
+    setIsLoading(true);
+    try {
+      const data = filter === 'my' && user
+        ? await issueApi.getByAssignee(user.id)
+        : await issueApi.getAll();
+      setIssues(data);
+    } catch (error) {
+      toast.error('加载问题失败');
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleSendReminder = async (issue: Issue) => {
+    try {
+      const assignee = issue.assigneeName;
+      await emailApi.sendReminder(issue.id, issue.assigneeName);
+      toast.success(`催促邮件已发送给 ${assignee}`);
+      loadIssues();
+    } catch (error) {
+      toast.error('发送邮件失败');
+    }
+  };
+
+  const getStatusLabel = (status: IssueStatus) => {
+    const labels: Record<IssueStatus, string> = {
+      open: '待处理',
+      in_progress: '处理中',
+      pending_verification: '待验证',
+      closed: '已关闭',
+      escalated: '已升级',
+    };
+
+    return labels[status];
+  };
+
+  const getPriorityLabel = (priority: string) => {
+    const labels: Record<string, string> = {
+      low: '低',
+      medium: '中',
+      high: '高',
+      critical: '紧急',
+    };
+
+    return labels[priority] || priority;
+  };
+
+  const handleExportIssues = () => {
+    if (issues.length === 0) {
+      toast.warning('暂无可导出的数据');
+      return;
+    }
+
+    const rows = issues.map((issue) => ({
+      问题ID: issue.id,
+      标题: issue.title,
+      描述: issue.description,
+      状态: getStatusLabel(issue.status),
+      优先级: getPriorityLabel(issue.priority),
+      报告人: issue.reporterName,
+      责任人: issue.assigneeName,
+      尝试次数: issue.attemptCount,
+      升级级别: issue.escalationLevel,
+      创建时间: new Date(issue.createdAt).toLocaleString('zh-CN'),
+      更新时间: new Date(issue.updatedAt).toLocaleString('zh-CN'),
+    }));
+
+    const dateText = new Date().toISOString().slice(0, 10);
+    const scope = filter === 'my' ? '我的问题' : '所有问题';
+
+    try {
+      exportJsonToExcel(rows, `问题列表-${scope}-${dateText}.xlsx`, '问题列表');
+      toast.success('Excel 导出成功');
+    } catch (error) {
+      toast.error('Excel 导出失败');
+    }
+  };
+
+  const getStatusBadge = (status: IssueStatus) => {
+    const variants: Record<IssueStatus, { variant: any; icon: React.ReactNode; label: string }> = {
+      open: { variant: 'outline', icon: <Clock className="w-3 h-3" />, label: '待处理' },
+      in_progress: { variant: 'default', icon: <Clock className="w-3 h-3" />, label: '处理中' },
+      pending_verification: { variant: 'secondary', icon: <AlertTriangle className="w-3 h-3" />, label: '待验证' },
+      closed: { variant: 'default', icon: <CheckCircle className="w-3 h-3" />, label: '已关闭' },
+      escalated: { variant: 'destructive', icon: <TrendingUp className="w-3 h-3" />, label: '已升级' },
+    };
+
+    const config = variants[status];
+    return (
+      <Badge variant={config.variant} className="flex items-center gap-1">
+        {config.icon}
+        {config.label}
+      </Badge>
+    );
+  };
+
+  const getPriorityColor = (priority: string) => {
+    const colors: Record<string, string> = {
+      low: 'bg-gray-100 text-gray-800',
+      medium: 'bg-blue-100 text-blue-800',
+      high: 'bg-orange-100 text-orange-800',
+      critical: 'bg-red-100 text-red-800',
+    };
+    return colors[priority] || colors.medium;
+  };
+
+  const stats = {
+    total: issues.length,
+    open: issues.filter(i => i.status === 'open' || i.status === 'in_progress').length,
+    escalated: issues.filter(i => i.status === 'escalated').length,
+    closed: issues.filter(i => i.status === 'closed').length,
+  };
+
+  return (
+    <div className="min-h-screen bg-gray-50">
+      {/* Header */}
+      <header className="bg-white border-b">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4">
+          <div className="flex items-center justify-between">
+            <div>
+              <h1 className="text-2xl font-bold text-gray-900">问题跟踪系统</h1>
+              <p className="text-sm text-gray-500 mt-1">欢迎，{user?.name}</p>
+            </div>
+            <div className="flex items-center gap-3">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => navigate('/performance')}
+              >
+                <TrendingUp className="w-4 h-4 mr-2" />
+                绩效评价
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={logout}
+              >
+                <LogOut className="w-4 h-4 mr-2" />
+                退出登录
+              </Button>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+        {/* Stats */}
+        <div className="grid grid-cols-1 md:grid-cols-4 gap-4 mb-8">
+          <Card>
+            <CardContent className="pt-6">
+              <div className="text-2xl font-bold">{stats.total}</div>
+              <p className="text-sm text-gray-500">总问题数</p>
+            </CardContent>
+          </Card>
+          <Card>
+            <CardContent className="pt-6">
+              <div className="text-2xl font-bold text-blue-600">{stats.open}</div>
+              <p className="text-sm text-gray-500">进行中</p>
+            </CardContent>
+          </Card>
+          <Card>
+            <CardContent className="pt-6">
+              <div className="text-2xl font-bold text-red-600">{stats.escalated}</div>
+              <p className="text-sm text-gray-500">已升级</p>
+            </CardContent>
+          </Card>
+          <Card>
+            <CardContent className="pt-6">
+              <div className="text-2xl font-bold text-green-600">{stats.closed}</div>
+              <p className="text-sm text-gray-500">已关闭</p>
+            </CardContent>
+          </Card>
+        </div>
+
+        {/* Actions */}
+        <div className="flex items-center justify-between mb-6">
+          <div className="flex gap-2">
+            <Button
+              variant={filter === 'all' ? 'default' : 'outline'}
+              onClick={() => setFilter('all')}
+            >
+              所有问题
+            </Button>
+            <Button
+              variant={filter === 'my' ? 'default' : 'outline'}
+              onClick={() => setFilter('my')}
+            >
+              我的问题
+            </Button>
+          </div>
+          <div className="flex items-center gap-2">
+            <Button variant="outline" onClick={handleExportIssues}>
+              <Download className="w-4 h-4 mr-2" />
+              导出 Excel
+            </Button>
+            <Button onClick={() => navigate('/issues/new')}>
+              <Plus className="w-4 h-4 mr-2" />
+              新建问题
+            </Button>
+          </div>
+        </div>
+
+        {/* Issues List */}
+        {isLoading ? (
+          <div className="text-center py-12">
+            <p className="text-gray-500">加载中...</p>
+          </div>
+        ) : issues.length === 0 ? (
+          <Card>
+            <CardContent className="py-12 text-center">
+              <XCircle className="w-12 h-12 mx-auto text-gray-400 mb-4" />
+              <p className="text-gray-500">暂无问题</p>
+            </CardContent>
+          </Card>
+        ) : (
+          <div className="space-y-4">
+            {issues.map((issue) => (
+              <Card 
+                key={issue.id} 
+                className="hover:shadow-md transition-shadow cursor-pointer"
+                onClick={() => navigate(`/issues/${issue.id}`)}
+              >
+                <CardContent className="p-6">
+                  <div className="flex items-start justify-between">
+                    <div className="flex-1">
+                      <div className="flex items-center gap-3 mb-2">
+                        <h3 className="font-semibold text-lg">{issue.title}</h3>
+                        {getStatusBadge(issue.status)}
+                        <Badge className={getPriorityColor(issue.priority)}>
+                          {issue.priority === 'low' && '低'}
+                          {issue.priority === 'medium' && '中'}
+                          {issue.priority === 'high' && '高'}
+                          {issue.priority === 'critical' && '紧急'}
+                        </Badge>
+                        {issue.escalationLevel > 0 && (
+                          <Badge variant="destructive">
+                            升级 ×{issue.escalationLevel}
+                          </Badge>
+                        )}
+                      </div>
+                      
+                      <p className="text-gray-600 mb-3">{issue.description}</p>
+                      
+                      <div className="flex items-center gap-4 text-sm text-gray-500">
+                        <span>报告人: {issue.reporterName}</span>
+                        <span>责任人: {issue.assigneeName}</span>
+                        <span>
+                          更新于 {formatDistanceToNow(new Date(issue.updatedAt), { 
+                            addSuffix: true, 
+                            locale: zhCN 
+                          })}
+                        </span>
+                        <span>尝试次数: {issue.attemptCount}</span>
+                      </div>
+                    </div>
+                    
+                    {user?.role !== 'user' && issue.status !== 'closed' && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleSendReminder(issue);
+                        }}
+                      >
+                        <Mail className="w-4 h-4 mr-2" />
+                        催促
+                      </Button>
+                    )}
+                  </div>
+                </CardContent>
+              </Card>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
