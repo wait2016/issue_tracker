@@ -36,14 +36,18 @@ export const Login: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gray-50 px-4">
-      <Card className="w-full max-w-md">
-        <CardHeader>
-          <CardTitle>NGPM问题跟踪</CardTitle>
-          <CardDescription>请登录以继续</CardDescription>
+    <div className="min-h-screen flex items-center justify-center bg-gradient-to-b from-gray-50 to-gray-100 px-4 py-10">
+      <Card className="w-full max-w-md border-0 shadow-xl">
+        <CardHeader className="text-center space-y-2 pb-6">
+          <CardTitle className="text-4xl font-extrabold tracking-tight text-gray-900">
+            NGPM问题跟踪
+          </CardTitle>
+          <CardDescription className="text-base text-gray-600">
+            欢迎回来，请登录系统继续处理任务
+          </CardDescription>
         </CardHeader>
-        <CardContent>
-          <form onSubmit={handleSubmit} className="space-y-4">
+        <CardContent className="pt-0">
+          <form onSubmit={handleSubmit} className="space-y-5">
             <div className="space-y-2">
               <Label htmlFor="account">用户名或邮箱</Label>
               <Input
@@ -52,10 +56,11 @@ export const Login: React.FC = () => {
                 placeholder="请输入用户名或邮箱"
                 value={account}
                 onChange={(e) => setAccount(e.target.value)}
+                className="h-11"
                 required
               />
             </div>
-            
+
             <div className="space-y-2">
               <Label htmlFor="password">密码</Label>
               <Input
@@ -64,6 +69,7 @@ export const Login: React.FC = () => {
                 placeholder="••••••"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
+                className="h-11"
                 required
               />
             </div>
@@ -75,20 +81,20 @@ export const Login: React.FC = () => {
               </Alert>
             )}
 
-            <Button type="submit" className="w-full" disabled={isLoading}>
-              {isLoading ? '登录中...' : '登录'}
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              className="w-full"
-              onClick={() => navigate('/register')}
-            >
-              去注册
-            </Button>
+            <div className="space-y-3 pt-1">
+              <Button type="submit" className="w-full h-11" disabled={isLoading}>
+                {isLoading ? '登录中...' : '登录'}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                className="w-full h-11"
+                onClick={() => navigate('/register')}
+              >
+                去注册
+              </Button>
+            </div>
           </form>
-
-
         </CardContent>
       </Card>
     </div>
