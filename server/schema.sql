@@ -47,6 +47,9 @@ CREATE TABLE IF NOT EXISTS action_plans (
   description TEXT NOT NULL,
   due_date TIMESTAMP NOT NULL,
   status ENUM('pending', 'completed', 'overdue') NOT NULL,
+  reminder_count INT NOT NULL DEFAULT 0,
+  last_reminded_at TIMESTAMP NULL,
+  auto_escalated_at TIMESTAMP NULL,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   INDEX idx_action_plans_issue_id (issue_id),
   CONSTRAINT fk_action_plans_issue FOREIGN KEY (issue_id) REFERENCES issues(id) ON DELETE CASCADE

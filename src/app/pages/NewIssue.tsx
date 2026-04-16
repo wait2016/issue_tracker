@@ -42,7 +42,7 @@ export const NewIssue: React.FC = () => {
     if (!user) return;
     
     if (!title.trim() || !description.trim() || !assigneeId) {
-      toast.error('请填写所有必填字段');
+      toast.error('请填写所有必填字段（含行动计划负责人）');
       return;
     }
 
@@ -113,10 +113,10 @@ export const NewIssue: React.FC = () => {
 
               <div className="grid grid-cols-2 gap-4">
                 <div className="space-y-2">
-                  <Label htmlFor="assignee">责任人 *</Label>
+                  <Label htmlFor="assignee">行动计划负责人 *</Label>
                   <Select value={assigneeId} onValueChange={setAssigneeId} required>
                     <SelectTrigger>
-                      <SelectValue placeholder="选择责任人" />
+                      <SelectValue placeholder="选择行动计划负责人" />
                     </SelectTrigger>
                     <SelectContent>
                       {users.map((u) => (

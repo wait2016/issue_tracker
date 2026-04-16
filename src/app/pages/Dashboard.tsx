@@ -102,7 +102,7 @@ export const Dashboard: React.FC = () => {
       状态: getStatusLabel(issue.status),
       优先级: getPriorityLabel(issue.priority),
       报告人: issue.reporterName,
-      责任人: issue.assigneeName,
+      行动计划负责人: issue.assigneeName,
       尝试次数: issue.attemptCount,
       升级级别: issue.escalationLevel,
       创建时间: new Date(issue.createdAt).toLocaleString('zh-CN'),
@@ -206,8 +206,7 @@ export const Dashboard: React.FC = () => {
 
   const canSendReminder = (issue: Issue) => {
     if (!user || issue.status === 'closed') return false;
-    if (user.role !== 'user') return true;
-    return user.id === issue.assigneeId || user.id === issue.reporterId;
+    return user.role === 'admin';
   };
 
   const stats = {
@@ -370,7 +369,7 @@ export const Dashboard: React.FC = () => {
                       
                       <div className="flex items-center gap-4 text-sm text-gray-500">
                         <span>报告人: {issue.reporterName}</span>
-                        <span>责任人: {issue.assigneeName}</span>
+                        <span>行动计划负责人: {issue.assigneeName}</span>
                         <span>
                           更新于 {formatDistanceToNow(new Date(issue.updatedAt), { 
                             addSuffix: true, 

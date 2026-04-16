@@ -170,7 +170,7 @@ export const IssueDetail: React.FC = () => {
     const reason = `超过${issue.attemptCount}次尝试未能解决`;
     
     try {
-      await escalationApi.escalateIssue(id, user.id, reason);
+      await escalationApi.escalateIssue(id, reason);
       toast.success('问题已升级');
       loadIssueData();
     } catch (error) {
@@ -265,7 +265,7 @@ export const IssueDetail: React.FC = () => {
   const handleSaveIssue = async () => {
     if (!id || !issue) return;
     if (!editingTitle.trim() || !editingDescription.trim() || !editingAssigneeId) {
-      toast.error('请完整填写标题、描述和责任人');
+      toast.error('请完整填写标题、描述和行动计划负责人');
       return;
     }
 
@@ -307,9 +307,9 @@ export const IssueDetail: React.FC = () => {
 
   const canUserEdit = user && issue && (user.id === issue.assigneeId || user.id === issue.reporterId || user.role === 'admin' || user.role === 'manager');
 
-  const canSendReminder = !!(user && issue && issue.status !== 'closed' && (
-    user.role !== 'user' || user.id === issue.assigneeId || user.id === issue.reporterId
-  ));
+  const canSendReminder = !!(user && issue && issue.status !== 'closed' && user.role === 'admin');
+
+  const canEscalate = !!(user && issue && issue.status !== 'closed' && user.role === 'admin');
 
   if (isLoading) {
     return (
@@ -399,11 +399,11 @@ export const IssueDetail: React.FC = () => {
                 {canSendReminder && (
                   <Button variant="outline" size="sm" onClick={handleSendReminder}>
                     <Mail className="w-4 h-4 mr-2" />
-                    催促责任人
+                    催促行动计划负责人
                   </Button>
                 )}
 
-                {user && issue.status !== 'closed' && (
+                {canEscalate && (
                   <>
                     <Button variant="destructive" size="sm" onClick={handleEscalate}>
                       <TrendingUp className="w-4 h-4 mr-2" />

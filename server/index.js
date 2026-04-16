@@ -160,10 +160,34 @@ const toActionPlan = (row) => ({
   description: row.description,
   dueDate: new Date(row.due_date).toISOString(),
   status: row.status,
+  reminderCount: Number(row.reminder_count || 0),
+  lastRemindedAt: row.last_reminded_at ? new Date(row.last_reminded_at).toISOString() : undefined,
+  autoEscalatedAt: row.auto_escalated_at ? new Date(row.auto_escalated_at).toISOString() : undefined,
   createdAt: new Date(row.created_at).toISOString(),
 });
 
 const isValidEmail = (input) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(input || '').trim());
+const AUTO_REMINDER_INTERVAL_MS = Number(process.env.AUTO_REMINDER_INTERVAL_MS || 60000);
+const AUTO_ESCALATE_AFTER_REMINDERS = Number(process.env.AUTO_ESCALATE_AFTER_REMINDERS || 3);
+let isAutoReminderRunning = false;
+
+const ensureSchemaUpdates = async () => {
+  const patchStatements = [
+    'ALTER TABLE action_plans ADD COLUMN reminder_count INT NOT NULL DEFAULT 0',
+    'ALTER TABLE action_plans ADD COLUMN last_reminded_at TIMESTAMP NULL',
+    'ALTER TABLE action_plans ADD COLUMN auto_escalated_at TIMESTAMP NULL',
+  ];
+
+  for (const stmt of patchStatements) {
+    try {
+      await pool.query(stmt);
+    } catch (error) {
+      if (error?.code !== 'ER_DUP_FIELDNAME') {
+        throw error;
+      }
+    }
+  }
+};
 
 const authMiddleware = async (req, res, next) => {
   const authHeader = req.headers.authorization;
@@ -770,18 +794,32 @@ app.patch('/api/action-plans/:id', authMiddleware, async (req, res) => {
   return res.json(toActionPlan(rows[0]));
 });
 
-app.post('/api/issues/:id/escalate', authMiddleware, async (req, res) => {
-  const { userId, reason } = req.body || {};
-  const actorId = userId || req.userId;
+const escalateIssueInternal = async ({ issueId, actorId, reason }) => {
+  const [issueRows] = await pool.query(
+    'SELECT id, status FROM issues WHERE id = ? LIMIT 1',
+    [issueId]
+  );
+
+  if (!issueRows.length) {
+    const error = new Error('问题不存在');
+    error.statusCode = 404;
+    throw error;
+  }
+
+  if (issueRows[0].status === 'closed') {
+    const error = new Error('问题已关闭，无法升级');
+    error.statusCode = 400;
+    throw error;
+  }
 
   await pool.query(
     "UPDATE issues SET escalation_level = escalation_level + 1, status = 'escalated', updated_at = NOW() WHERE id = ?",
-    [req.params.id]
+    [issueId]
   );
 
   await pool.query(
     'INSERT INTO updates (id, issue_id, user_id, content, type) VALUES (?, ?, ?, ?, ?)',
-    [uuidv4(), req.params.id, actorId, `问题升级 - ${reason || ''}`.trim(), 'escalation']
+    [uuidv4(), issueId, actorId, `问题升级 - ${reason || ''}`.trim(), 'escalation']
   );
 
   const [rows] = await pool.query(
@@ -790,10 +828,102 @@ app.post('/api/issues/:id/escalate', authMiddleware, async (req, res) => {
      JOIN users a ON i.assignee_id = a.id
      JOIN users r ON i.reporter_id = r.id
      WHERE i.id = ? LIMIT 1`,
-    [req.params.id]
+    [issueId]
   );
 
-  res.json(rows.length ? toIssue(rows[0]) : null);
+  return rows.length ? toIssue(rows[0]) : null;
+};
+
+const processAutoReminders = async () => {
+  if (isAutoReminderRunning) return;
+  isAutoReminderRunning = true;
+
+  try {
+    const [plans] = await pool.query(
+      `SELECT
+         ap.id AS action_plan_id,
+         ap.issue_id,
+         ap.reminder_count,
+         ap.status AS action_plan_status,
+         ap.auto_escalated_at,
+         i.status AS issue_status,
+         i.reporter_id,
+         u.email AS assignee_email,
+         u.name AS assignee_name
+       FROM action_plans ap
+       JOIN issues i ON ap.issue_id = i.id
+       JOIN users u ON i.assignee_id = u.id
+       WHERE ap.status = 'pending'
+         AND ap.due_date <= NOW()
+         AND ap.auto_escalated_at IS NULL
+         AND i.status <> 'closed'`
+    );
+
+    for (const plan of plans) {
+      try {
+        const assigneeEmail = String(plan.assignee_email || '').trim();
+        const assigneeName = String(plan.assignee_name || '').trim();
+        const actorId = String(plan.reporter_id || '').trim();
+
+        if (!assigneeEmail || !actorId) {
+          continue;
+        }
+
+        const nextReminderCount = Number(plan.reminder_count || 0) + 1;
+
+        await pool.query(
+          'INSERT INTO updates (id, issue_id, user_id, content, type) VALUES (?, ?, ?, ?, ?)',
+          [
+            uuidv4(),
+            plan.issue_id,
+            actorId,
+            `【自动催促#${nextReminderCount}】已向 ${assigneeName} <${assigneeEmail}> 发送催促提醒`,
+            'email_reminder',
+          ]
+        );
+        await pool.query('UPDATE issues SET updated_at = NOW() WHERE id = ?', [plan.issue_id]);
+        await pool.query(
+          'UPDATE action_plans SET reminder_count = ?, last_reminded_at = NOW() WHERE id = ?',
+          [nextReminderCount, plan.action_plan_id]
+        );
+
+        if (nextReminderCount > AUTO_ESCALATE_AFTER_REMINDERS) {
+          await escalateIssueInternal({
+            issueId: plan.issue_id,
+            actorId,
+            reason: `行动计划逾期后已自动催促${nextReminderCount}次，系统自动升级`,
+          });
+          await pool.query('UPDATE action_plans SET auto_escalated_at = NOW() WHERE id = ?', [plan.action_plan_id]);
+        }
+      } catch (error) {
+        console.error('Auto reminder failed for action plan:', plan.action_plan_id, error);
+      }
+    }
+  } finally {
+    isAutoReminderRunning = false;
+  }
+};
+
+app.post('/api/issues/:id/escalate', authMiddleware, async (req, res) => {
+  const { reason } = req.body || {};
+
+  const [operatorRows] = await pool.query('SELECT role FROM users WHERE id = ? LIMIT 1', [req.userId]);
+  if (!operatorRows.length || operatorRows[0].role !== 'admin') {
+    return res.status(403).json({ error: '手工升级仅管理员可执行' });
+  }
+
+  try {
+    const issue = await escalateIssueInternal({
+      issueId: req.params.id,
+      actorId: req.userId,
+      reason,
+    });
+    return res.json(issue);
+  } catch (error) {
+    const code = error?.statusCode || 500;
+    const message = error?.message || '升级失败';
+    return res.status(code).json({ error: message });
+  }
 });
 
 app.post('/api/issues/:id/verify-closure', authMiddleware, async (req, res) => {
@@ -833,8 +963,13 @@ app.post('/api/issues/:id/closure-verifications', authMiddleware, async (req, re
 });
 
 app.post('/api/issues/:id/send-reminder', authMiddleware, async (req, res) => {
+  const [operatorRows] = await pool.query('SELECT role FROM users WHERE id = ? LIMIT 1', [req.userId]);
+  if (!operatorRows.length || operatorRows[0].role !== 'admin') {
+    return res.status(403).json({ error: '手工催促仅管理员可执行' });
+  }
+
   const [rows] = await pool.query(
-    `SELECT i.id, u.email AS assignee_email, u.name AS assignee_name
+    `SELECT i.id, i.status, u.email AS assignee_email, u.name AS assignee_name
      FROM issues i
      JOIN users u ON i.assignee_id = u.id
      WHERE i.id = ? LIMIT 1`,
@@ -845,10 +980,15 @@ app.post('/api/issues/:id/send-reminder', authMiddleware, async (req, res) => {
     return res.status(404).json({ error: '问题不存在' });
   }
 
-  const assigneeEmail = String(rows[0].assignee_email || '').trim();
-  const assigneeName = String(rows[0].assignee_name || '').trim();
+  const issue = rows[0];
+  if (issue.status === 'closed') {
+    return res.status(400).json({ error: '问题已关闭，无法催促' });
+  }
+
+  const assigneeEmail = String(issue.assignee_email || '').trim();
+  const assigneeName = String(issue.assignee_name || '').trim();
   if (!assigneeEmail) {
-    return res.status(400).json({ error: '责任人未配置邮箱，无法发送催促' });
+    return res.status(400).json({ error: '行动计划负责人未配置邮箱，无法发送催促' });
   }
 
   await pool.query(
@@ -907,9 +1047,16 @@ app.use((error, _req, res, _next) => {
 (async () => {
   try {
     await runSchema();
+    await ensureSchemaUpdates();
     await seedUsers();
+
+    setInterval(() => {
+      void processAutoReminders();
+    }, AUTO_REMINDER_INTERVAL_MS);
+
     app.listen(PORT, () => {
       console.log(`API server listening on ${PORT}`);
+      console.log(`Auto reminder scheduler enabled: every ${AUTO_REMINDER_INTERVAL_MS}ms`);
     });
   } catch (error) {
     console.error('Failed to start server:', error);

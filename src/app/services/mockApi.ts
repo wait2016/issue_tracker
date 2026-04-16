@@ -251,10 +251,10 @@ export const emailApi = {
 };
 
 export const escalationApi = {
-  escalateIssue: async (issueId: string, userId: string, reason: string): Promise<Issue | null> => {
+  escalateIssue: async (issueId: string, reason: string): Promise<Issue | null> => {
     return request<Issue | null>(`/issues/${issueId}/escalate`, {
       method: 'POST',
-      body: JSON.stringify({ userId, reason }),
+      body: JSON.stringify({ reason }),
     });
   },
 };
