@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { useAuth } from '../context/AuthContext';
 import { Issue, IssueStatus } from '../types';
@@ -15,12 +15,13 @@ import {
   Mail,
   TrendingUp,
   LogOut,
-  Download
+  Download,
+  Upload
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { formatDistanceToNow } from 'date-fns';
 import { zhCN } from 'date-fns/locale/zh-CN';
-import { exportJsonToExcel } from '../services/excelExport';
+import { exportJsonToExcel, readExcelToJson } from '../services/excelExport';
 
 export const Dashboard: React.FC = () => {
   const { user, logout } = useAuth();
@@ -28,6 +29,7 @@ export const Dashboard: React.FC = () => {
   const [issues, setIssues] = useState<Issue[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [filter, setFilter] = useState<'all' | 'my'>('all');
+  const importInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     loadIssues();
@@ -109,6 +111,35 @@ export const Dashboard: React.FC = () => {
       toast.success('Excel 导出成功');
     } catch (error) {
       toast.error('Excel 导出失败');
+    }
+  };
+
+  const handleOpenImportDialog = () => {
+    importInputRef.current?.click();
+  };
+
+  const handleImportIssues = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+
+    if (!file) {
+      return;
+    }
+
+    event.target.value = '';
+
+    try {
+      const rows = await readExcelToJson<Record<string, unknown>>(file);
+
+      if (rows.length === 0) {
+        toast.warning('Excel 中没有可导入的数据');
+        return;
+      }
+
+      const result = await issueApi.importByExcelRows(rows, user?.id);
+      toast.success(`导入完成：新增 ${result.created} 条，更新 ${result.updated} 条，跳过 ${result.skipped} 条`);
+      await loadIssues();
+    } catch (error) {
+      toast.error('导入失败，请确认使用导出模板填写后再导入');
     }
   };
 
@@ -225,6 +256,10 @@ export const Dashboard: React.FC = () => {
             </Button>
           </div>
           <div className="flex items-center gap-2">
+            <Button variant="outline" onClick={handleOpenImportDialog}>
+              <Upload className="w-4 h-4 mr-2" />
+              导入 Excel
+            </Button>
             <Button variant="outline" onClick={handleExportIssues}>
               <Download className="w-4 h-4 mr-2" />
               导出 Excel
@@ -233,6 +268,13 @@ export const Dashboard: React.FC = () => {
               <Plus className="w-4 h-4 mr-2" />
               新建问题
             </Button>
+            <input
+              ref={importInputRef}
+              type="file"
+              accept=".xlsx,.xls"
+              className="hidden"
+              onChange={handleImportIssues}
+            />
           </div>
         </div>
 

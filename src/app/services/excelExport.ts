@@ -10,3 +10,20 @@ export const exportJsonToExcel = <T extends Record<string, unknown>>(
   XLSX.utils.book_append_sheet(workbook, worksheet, sheetName);
   XLSX.writeFile(workbook, fileName);
 };
+
+export const readExcelToJson = async <T extends Record<string, unknown>>(
+  file: File
+): Promise<T[]> => {
+  const buffer = await file.arrayBuffer();
+  const workbook = XLSX.read(buffer, { type: 'array' });
+  const firstSheetName = workbook.SheetNames[0];
+
+  if (!firstSheetName) {
+    return [];
+  }
+
+  const worksheet = workbook.Sheets[firstSheetName];
+  return XLSX.utils.sheet_to_json<T>(worksheet, {
+    defval: '',
+  });
+};
