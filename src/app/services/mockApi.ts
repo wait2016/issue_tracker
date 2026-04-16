@@ -89,6 +89,7 @@ export const authApi = {
 
   register: async (payload: {
     name: string;
+    email: string;
     password: string;
     department: string;
     position: string;
@@ -140,6 +141,39 @@ export const issueApi = {
     return request<Issue | null>(`/issues/${id}`, {
       method: 'PATCH',
       body: JSON.stringify(updates),
+    });
+  },
+
+  remove: async (id: string): Promise<{ success: boolean }> => {
+    return request<{ success: boolean }>(`/issues/${id}`, {
+      method: 'DELETE',
+    });
+  },
+
+  previewImportByExcelRows: async (
+    rows: Array<Record<string, unknown>>,
+    currentUserId?: string
+  ): Promise<{
+    summary: {
+      total: number;
+      valid: number;
+      errors: number;
+      duplicates: number;
+      toCreate: number;
+      toUpdate: number;
+      toSkip: number;
+    };
+    checklist: Array<{
+      rowNumber: number;
+      issueId: string;
+      title: string;
+      action: 'create' | 'update' | 'error';
+      message: string;
+    }>;
+  }> => {
+    return request('/issues/import/preview', {
+      method: 'POST',
+      body: JSON.stringify({ rows, currentUserId }),
     });
   },
 
@@ -209,13 +243,10 @@ export const aiVerificationApi = {
 };
 
 export const emailApi = {
-  sendReminder: async (issueId: string, assigneeEmail: string): Promise<boolean> => {
-    const result = await request<{ success: boolean }>(`/issues/${issueId}/send-reminder`, {
+  sendReminder: async (issueId: string): Promise<{ success: boolean; assigneeEmail: string }> => {
+    return request<{ success: boolean; assigneeEmail: string }>(`/issues/${issueId}/send-reminder`, {
       method: 'POST',
-      body: JSON.stringify({ assigneeEmail }),
     });
-
-    return !!result.success;
   },
 };
 
@@ -238,5 +269,15 @@ export const performanceApi = {
 export const userApi = {
   getAll: async (): Promise<User[]> => {
     return request<User[]>('/users');
+  },
+
+  update: async (
+    userId: string,
+    payload: Partial<Pick<User, 'name' | 'email' | 'department' | 'position' | 'role'>> & { password?: string }
+  ): Promise<User> => {
+    return request<User>(`/users/${userId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
   },
 };

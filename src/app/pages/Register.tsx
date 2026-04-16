@@ -13,6 +13,7 @@ export const Register: React.FC = () => {
   const navigate = useNavigate();
 
   const [name, setName] = useState('');
+  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [department, setDepartment] = useState('');
   const [position, setPosition] = useState('');
@@ -23,18 +24,25 @@ export const Register: React.FC = () => {
     e.preventDefault();
     setError('');
 
-    if (!name.trim() || !password.trim() || !department.trim() || !position.trim()) {
-      setError('请完整填写用户名、密码、部门和职位');
+    if (!name.trim() || !email.trim() || !password.trim() || !department.trim() || !position.trim()) {
+      setError('请完整填写用户名、邮箱、密码、部门和职位');
+      return;
+    }
+
+    const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    if (!emailPattern.test(email.trim())) {
+      setError('请输入有效的邮箱地址');
       return;
     }
 
     setIsSubmitting(true);
     try {
       const result = await authApi.register({
-        name,
+        name: name.trim(),
+        email: email.trim(),
         password,
-        department,
-        position,
+        department: department.trim(),
+        position: position.trim(),
       });
 
       if (!result.success) {
@@ -68,6 +76,18 @@ export const Register: React.FC = () => {
                 placeholder="请输入用户名"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
+                required
+              />
+            </div>
+
+            <div className="space-y-2">
+              <Label htmlFor="email">邮箱</Label>
+              <Input
+                id="email"
+                type="email"
+                placeholder="请输入邮箱"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
                 required
               />
             </div>

@@ -6,6 +6,7 @@ import { Dashboard } from './pages/Dashboard';
 import { IssueDetail } from './pages/IssueDetail';
 import { NewIssue } from './pages/NewIssue';
 import { Performance } from './pages/Performance';
+import { UserManagement } from './pages/UserManagement';
 import { ProtectedRoute } from './components/ProtectedRoute';
 
 export const router = createBrowserRouter([
@@ -46,6 +47,14 @@ export const router = createBrowserRouter([
     element: (
       <ProtectedRoute>
         <Performance />
+      </ProtectedRoute>
+    ),
+  },
+  {
+    path: '/users',
+    element: (
+      <ProtectedRoute>
+        <UserManagement />
       </ProtectedRoute>
     ),
   },

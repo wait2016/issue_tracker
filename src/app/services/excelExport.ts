@@ -15,7 +15,7 @@ export const readExcelToJson = async <T extends Record<string, unknown>>(
   file: File
 ): Promise<T[]> => {
   const buffer = await file.arrayBuffer();
-  const workbook = XLSX.read(buffer, { type: 'array' });
+  const workbook = XLSX.read(buffer, { type: 'array', cellDates: true });
   const firstSheetName = workbook.SheetNames[0];
 
   if (!firstSheetName) {
@@ -25,5 +25,6 @@ export const readExcelToJson = async <T extends Record<string, unknown>>(
   const worksheet = workbook.Sheets[firstSheetName];
   return XLSX.utils.sheet_to_json<T>(worksheet, {
     defval: '',
+    raw: false,
   });
 };

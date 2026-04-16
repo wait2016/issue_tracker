@@ -1,13 +1,15 @@
 import React, { useEffect, useState } from 'react';
 import { useParams, useNavigate } from 'react-router';
 import { useAuth } from '../context/AuthContext';
-import { Issue, Update, ActionPlan } from '../types';
+import { Issue, Update, ActionPlan, User, IssuePriority } from '../types';
 import { 
   issueApi, 
   updateApi, 
   actionPlanApi, 
   aiVerificationApi, 
-  escalationApi 
+  escalationApi,
+  userApi,
+  emailApi
 } from '../services/mockApi';
 import { Button } from '../components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card';
@@ -15,6 +17,7 @@ import { Textarea } from '../components/ui/textarea';
 import { Input } from '../components/ui/input';
 import { Label } from '../components/ui/label';
 import { Badge } from '../components/ui/badge';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select';
 import { Separator } from '../components/ui/separator';
 import { 
   ArrowLeft, 
@@ -22,8 +25,13 @@ import {
   Plus, 
   CheckCircle, 
   TrendingUp,
+  Mail,
   Loader2,
-  CalendarDays
+  CalendarDays,
+  Pencil,
+  Trash2,
+  Save,
+  X
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { format } from 'date-fns';
@@ -38,6 +46,15 @@ export const IssueDetail: React.FC = () => {
   const [updates, setUpdates] = useState<Update[]>([]);
   const [actionPlans, setActionPlans] = useState<ActionPlan[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [users, setUsers] = useState<User[]>([]);
+
+  const [isEditingIssue, setIsEditingIssue] = useState(false);
+  const [editingTitle, setEditingTitle] = useState('');
+  const [editingDescription, setEditingDescription] = useState('');
+  const [editingPriority, setEditingPriority] = useState<IssuePriority>('medium');
+  const [editingAssigneeId, setEditingAssigneeId] = useState('');
+  const [isSavingIssue, setIsSavingIssue] = useState(false);
+  const [isDeletingIssue, setIsDeletingIssue] = useState(false);
   
   const [newUpdate, setNewUpdate] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -56,6 +73,7 @@ export const IssueDetail: React.FC = () => {
     }
   }, [id]);
 
+
   const loadIssueData = async () => {
     if (!id) return;
     
@@ -70,10 +88,28 @@ export const IssueDetail: React.FC = () => {
       setIssue(issueData);
       setUpdates(updatesData);
       setActionPlans(plansData);
+
+      if (issueData) {
+        setEditingTitle(issueData.title);
+        setEditingDescription(issueData.description);
+        setEditingPriority(issueData.priority);
+        setEditingAssigneeId(issueData.assigneeId);
+      }
     } catch (error) {
       toast.error('加载数据失败');
     } finally {
       setIsLoading(false);
+    }
+  };
+
+  const loadUsers = async () => {
+    try {
+      const data = await userApi.getAll();
+      setUsers(data);
+      return true;
+    } catch (error) {
+      toast.error('加载用户列表失败，请稍后重试');
+      return false;
     }
   };
 
@@ -142,6 +178,18 @@ export const IssueDetail: React.FC = () => {
     }
   };
 
+  const handleSendReminder = async () => {
+    if (!id) return;
+
+    try {
+      const result = await emailApi.sendReminder(id);
+      toast.success(`催促邮件已发送至 ${result.assigneeEmail}`);
+      await loadIssueData();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : '发送催促失败');
+    }
+  };
+
   const handleClosureVerification = async () => {
     if (!closureMeasures.trim() || !id || !user) return;
     
@@ -192,7 +240,76 @@ export const IssueDetail: React.FC = () => {
     }
   };
 
-  const canUserEdit = user && issue && (user.id === issue.assigneeId || user.role === 'admin' || user.role === 'manager');
+  const handleStartEditIssue = async () => {
+    if (!issue) return;
+
+    const loaded = users.length > 0 ? true : await loadUsers();
+    if (!loaded) return;
+
+    setEditingTitle(issue.title);
+    setEditingDescription(issue.description);
+    setEditingPriority(issue.priority);
+    setEditingAssigneeId(issue.assigneeId);
+    setIsEditingIssue(true);
+  };
+
+  const handleCancelEditIssue = () => {
+    setIsEditingIssue(false);
+    if (!issue) return;
+    setEditingTitle(issue.title);
+    setEditingDescription(issue.description);
+    setEditingPriority(issue.priority);
+    setEditingAssigneeId(issue.assigneeId);
+  };
+
+  const handleSaveIssue = async () => {
+    if (!id || !issue) return;
+    if (!editingTitle.trim() || !editingDescription.trim() || !editingAssigneeId) {
+      toast.error('请完整填写标题、描述和责任人');
+      return;
+    }
+
+    setIsSavingIssue(true);
+    try {
+      await issueApi.update(id, {
+        title: editingTitle.trim(),
+        description: editingDescription.trim(),
+        priority: editingPriority,
+        assigneeId: editingAssigneeId,
+      });
+
+      setIsEditingIssue(false);
+      toast.success('问题已更新');
+      await loadIssueData();
+    } catch (error) {
+      toast.error('更新问题失败');
+    } finally {
+      setIsSavingIssue(false);
+    }
+  };
+
+  const handleDeleteIssue = async () => {
+    if (!id) return;
+    const confirmed = window.confirm('确认删除该问题吗？删除后将无法恢复。');
+    if (!confirmed) return;
+
+    setIsDeletingIssue(true);
+    try {
+      await issueApi.remove(id);
+      toast.success('问题已删除');
+      navigate('/');
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : '删除问题失败');
+    } finally {
+      setIsDeletingIssue(false);
+    }
+  };
+
+  const canUserEdit = user && issue && (user.id === issue.assigneeId || user.id === issue.reporterId || user.role === 'admin' || user.role === 'manager');
+
+  const canSendReminder = !!(user && issue && issue.status !== 'closed' && (
+    user.role !== 'user' || user.id === issue.assigneeId || user.id === issue.reporterId
+  ));
 
   if (isLoading) {
     return (
@@ -255,20 +372,52 @@ export const IssueDetail: React.FC = () => {
                 </div>
               </div>
               
-              {canUserEdit && issue.status !== 'closed' && (
-                <div className="flex gap-2">
-                  {issue.attemptCount >= 2 && (
+              <div className="flex gap-2 flex-wrap justify-end">
+                {canUserEdit && (
+                  <>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={isEditingIssue ? handleCancelEditIssue : () => { void handleStartEditIssue(); }}
+                      disabled={isSavingIssue || isDeletingIssue}
+                    >
+                      {isEditingIssue ? <X className="w-4 h-4 mr-2" /> : <Pencil className="w-4 h-4 mr-2" />}
+                      {isEditingIssue ? '取消编辑' : '编辑问题'}
+                    </Button>
+                    <Button
+                      variant="destructive"
+                      size="sm"
+                      onClick={handleDeleteIssue}
+                      disabled={isSavingIssue || isDeletingIssue}
+                    >
+                      <Trash2 className="w-4 h-4 mr-2" />
+                      {isDeletingIssue ? '删除中...' : '删除问题'}
+                    </Button>
+                  </>
+                )}
+
+                {canSendReminder && (
+                  <Button variant="outline" size="sm" onClick={handleSendReminder}>
+                    <Mail className="w-4 h-4 mr-2" />
+                    催促责任人
+                  </Button>
+                )}
+
+                {user && issue.status !== 'closed' && (
+                  <>
                     <Button variant="destructive" size="sm" onClick={handleEscalate}>
                       <TrendingUp className="w-4 h-4 mr-2" />
                       升级问题
                     </Button>
-                  )}
-                  <Button variant="default" size="sm" onClick={() => setShowClosureForm(true)}>
-                    <CheckCircle className="w-4 h-4 mr-2" />
-                    关闭问题
-                  </Button>
-                </div>
-              )}
+                    {canUserEdit && (
+                      <Button variant="default" size="sm" onClick={() => setShowClosureForm(true)}>
+                        <CheckCircle className="w-4 h-4 mr-2" />
+                        关闭问题
+                      </Button>
+                    )}
+                  </>
+                )}
+              </div>
             </div>
           </CardHeader>
           <CardContent>
@@ -295,6 +444,82 @@ export const IssueDetail: React.FC = () => {
             </div>
           </CardContent>
         </Card>
+
+        {isEditingIssue && (
+          <Card className="mb-6 border-blue-200">
+            <CardHeader>
+              <CardTitle className="text-lg">编辑问题</CardTitle>
+            </CardHeader>
+            <CardContent>
+              <div className="space-y-4">
+                <div>
+                  <Label htmlFor="edit-title">问题标题</Label>
+                  <Input
+                    id="edit-title"
+                    value={editingTitle}
+                    onChange={(e) => setEditingTitle(e.target.value)}
+                    placeholder="请输入问题标题"
+                    className="mt-2"
+                  />
+                </div>
+
+                <div>
+                  <Label htmlFor="edit-desc">问题描述</Label>
+                  <Textarea
+                    id="edit-desc"
+                    value={editingDescription}
+                    onChange={(e) => setEditingDescription(e.target.value)}
+                    rows={5}
+                    className="mt-2"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <Label>优先级</Label>
+                    <Select value={editingPriority} onValueChange={(v) => setEditingPriority(v as IssuePriority)}>
+                      <SelectTrigger className="mt-2">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="low">低</SelectItem>
+                        <SelectItem value="medium">中</SelectItem>
+                        <SelectItem value="high">高</SelectItem>
+                        <SelectItem value="critical">紧急</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+
+                  <div>
+                    <Label>责任人</Label>
+                    <Select value={editingAssigneeId} onValueChange={setEditingAssigneeId}>
+                      <SelectTrigger className="mt-2">
+                        <SelectValue placeholder="选择责任人" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {users.map((u) => (
+                          <SelectItem key={u.id} value={u.id}>
+                            {u.name} ({u.email})
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                </div>
+
+                <div className="flex gap-2">
+                  <Button onClick={handleSaveIssue} disabled={isSavingIssue}>
+                    <Save className="w-4 h-4 mr-2" />
+                    {isSavingIssue ? '保存中...' : '保存更新'}
+                  </Button>
+                  <Button variant="outline" onClick={handleCancelEditIssue} disabled={isSavingIssue}>
+                    取消
+                  </Button>
+                </div>
+              </div>
+            </CardContent>
+          </Card>
+        )}
 
         {/* Closure Form */}
         {showClosureForm && (

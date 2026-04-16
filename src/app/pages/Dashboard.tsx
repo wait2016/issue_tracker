@@ -16,12 +16,14 @@ import {
   TrendingUp,
   LogOut,
   Download,
-  Upload
+  Upload,
+  Users
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { formatDistanceToNow } from 'date-fns';
 import { zhCN } from 'date-fns/locale/zh-CN';
 import { exportJsonToExcel, readExcelToJson } from '../services/excelExport';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../components/ui/dialog';
 
 export const Dashboard: React.FC = () => {
   const { user, logout } = useAuth();
@@ -30,6 +32,11 @@ export const Dashboard: React.FC = () => {
   const [isLoading, setIsLoading] = useState(true);
   const [filter, setFilter] = useState<'all' | 'my'>('all');
   const importInputRef = useRef<HTMLInputElement>(null);
+  const [isPreviewingImport, setIsPreviewingImport] = useState(false);
+  const [isConfirmingImport, setIsConfirmingImport] = useState(false);
+  const [showImportPreview, setShowImportPreview] = useState(false);
+  const [pendingImportRows, setPendingImportRows] = useState<Record<string, unknown>[]>([]);
+  const [importPreview, setImportPreview] = useState<Awaited<ReturnType<typeof issueApi.previewImportByExcelRows>> | null>(null);
 
   useEffect(() => {
     loadIssues();
@@ -51,12 +58,11 @@ export const Dashboard: React.FC = () => {
 
   const handleSendReminder = async (issue: Issue) => {
     try {
-      const assignee = issue.assigneeName;
-      await emailApi.sendReminder(issue.id, issue.assigneeName);
-      toast.success(`催促邮件已发送给 ${assignee}`);
+      const result = await emailApi.sendReminder(issue.id);
+      toast.success(`催促邮件已发送至 ${result.assigneeEmail}`);
       loadIssues();
     } catch (error) {
-      toast.error('发送邮件失败');
+      toast.error(error instanceof Error ? error.message : '发送邮件失败');
     }
   };
 
@@ -126,6 +132,7 @@ export const Dashboard: React.FC = () => {
     }
 
     event.target.value = '';
+    setIsPreviewingImport(true);
 
     try {
       const rows = await readExcelToJson<Record<string, unknown>>(file);
@@ -135,11 +142,37 @@ export const Dashboard: React.FC = () => {
         return;
       }
 
-      const result = await issueApi.importByExcelRows(rows, user?.id);
+      const rowsWithIndex = rows.map((row, index) => ({
+        ...row,
+        __rowNum: index + 2,
+      }));
+
+      const preview = await issueApi.previewImportByExcelRows(rowsWithIndex, user?.id);
+      setPendingImportRows(rowsWithIndex);
+      setImportPreview(preview);
+      setShowImportPreview(true);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : '导入预检失败，请确认模板是否正确');
+    } finally {
+      setIsPreviewingImport(false);
+    }
+  };
+
+  const handleConfirmImport = async () => {
+    if (!importPreview || pendingImportRows.length === 0) return;
+
+    setIsConfirmingImport(true);
+    try {
+      const result = await issueApi.importByExcelRows(pendingImportRows, user?.id);
       toast.success(`导入完成：新增 ${result.created} 条，更新 ${result.updated} 条，跳过 ${result.skipped} 条`);
+      setShowImportPreview(false);
+      setImportPreview(null);
+      setPendingImportRows([]);
       await loadIssues();
     } catch (error) {
-      toast.error('导入失败，请确认使用导出模板填写后再导入');
+      toast.error(error instanceof Error ? error.message : '导入失败');
+    } finally {
+      setIsConfirmingImport(false);
     }
   };
 
@@ -171,6 +204,12 @@ export const Dashboard: React.FC = () => {
     return colors[priority] || colors.medium;
   };
 
+  const canSendReminder = (issue: Issue) => {
+    if (!user || issue.status === 'closed') return false;
+    if (user.role !== 'user') return true;
+    return user.id === issue.assigneeId || user.id === issue.reporterId;
+  };
+
   const stats = {
     total: issues.length,
     open: issues.filter(i => i.status === 'open' || i.status === 'in_progress').length,
@@ -189,6 +228,16 @@ export const Dashboard: React.FC = () => {
               <p className="text-sm text-gray-500 mt-1">欢迎，{user?.name}</p>
             </div>
             <div className="flex items-center gap-3">
+              {user?.role === 'admin' && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => navigate('/users')}
+                >
+                  <Users className="w-4 h-4 mr-2" />
+                  用户管理
+                </Button>
+              )}
               <Button
                 variant="outline"
                 size="sm"
@@ -256,9 +305,9 @@ export const Dashboard: React.FC = () => {
             </Button>
           </div>
           <div className="flex items-center gap-2">
-            <Button variant="outline" onClick={handleOpenImportDialog}>
+            <Button variant="outline" onClick={handleOpenImportDialog} disabled={isPreviewingImport || isConfirmingImport}>
               <Upload className="w-4 h-4 mr-2" />
-              导入 Excel
+              {isPreviewingImport ? '读取中...' : '导入 Excel'}
             </Button>
             <Button variant="outline" onClick={handleExportIssues}>
               <Download className="w-4 h-4 mr-2" />
@@ -332,7 +381,7 @@ export const Dashboard: React.FC = () => {
                       </div>
                     </div>
                     
-                    {user?.role !== 'user' && issue.status !== 'closed' && (
+                    {canSendReminder(issue) && (
                       <Button
                         variant="outline"
                         size="sm"
@@ -352,6 +401,91 @@ export const Dashboard: React.FC = () => {
           </div>
         )}
       </div>
+
+      <Dialog
+        open={showImportPreview}
+        onOpenChange={(open) => {
+          if (!isConfirmingImport) {
+            setShowImportPreview(open);
+            if (!open) {
+              setImportPreview(null);
+              setPendingImportRows([]);
+            }
+          }
+        }}
+      >
+        <DialogContent className="sm:max-w-3xl">
+          <DialogHeader>
+            <DialogTitle>Excel 导入预检清单</DialogTitle>
+            <DialogDescription>
+              请先确认本次导入的新增、更新、错误和重复提示，确认后再写入数据库。
+            </DialogDescription>
+          </DialogHeader>
+
+          {importPreview && (
+            <div className="space-y-4">
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-2 text-sm">
+                <div className="rounded border p-2">总行数：{importPreview.summary.total}</div>
+                <div className="rounded border p-2 text-green-700">新增：{importPreview.summary.toCreate}</div>
+                <div className="rounded border p-2 text-blue-700">更新：{importPreview.summary.toUpdate}</div>
+                <div className="rounded border p-2 text-red-700">错误：{importPreview.summary.errors}</div>
+              </div>
+              <div className="text-sm text-gray-600">
+                重复提示：{importPreview.summary.duplicates}，跳过：{importPreview.summary.toSkip}，可导入：{importPreview.summary.valid}
+              </div>
+
+              <div className="max-h-72 overflow-auto border rounded-md">
+                <table className="w-full text-sm">
+                  <thead className="bg-gray-50 sticky top-0">
+                    <tr>
+                      <th className="text-left px-3 py-2">行号</th>
+                      <th className="text-left px-3 py-2">问题ID</th>
+                      <th className="text-left px-3 py-2">标题</th>
+                      <th className="text-left px-3 py-2">结果</th>
+                      <th className="text-left px-3 py-2">提示</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {importPreview.checklist.map((item, idx) => (
+                      <tr key={`${item.rowNumber}-${item.issueId}-${idx}`} className="border-t align-top">
+                        <td className="px-3 py-2">{item.rowNumber}</td>
+                        <td className="px-3 py-2">{item.issueId || '-'}</td>
+                        <td className="px-3 py-2">{item.title}</td>
+                        <td className="px-3 py-2">
+                          {item.action === 'create' && <Badge className="bg-green-100 text-green-800">新增</Badge>}
+                          {item.action === 'update' && <Badge className="bg-blue-100 text-blue-800">更新</Badge>}
+                          {item.action === 'error' && <Badge variant="destructive">错误</Badge>}
+                        </td>
+                        <td className="px-3 py-2">{item.message}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          <DialogFooter>
+            <Button
+              variant="outline"
+              onClick={() => {
+                setShowImportPreview(false);
+                setImportPreview(null);
+                setPendingImportRows([]);
+              }}
+              disabled={isConfirmingImport}
+            >
+              取消
+            </Button>
+            <Button
+              onClick={handleConfirmImport}
+              disabled={isConfirmingImport || !importPreview || importPreview.summary.valid === 0}
+            >
+              {isConfirmingImport ? '导入中...' : '确认导入并写入数据库'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 };

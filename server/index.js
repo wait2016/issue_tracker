@@ -62,9 +62,60 @@ const parseNumberValue = (input, fallback = 0) => {
 };
 
 const parseDateValue = (input, fallback = new Date().toISOString()) => {
-  if (!input) return fallback;
-  const dt = new Date(String(input));
+  if (input === null || input === undefined || input === '') return fallback;
+
+  if (input instanceof Date) {
+    return Number.isNaN(input.getTime()) ? fallback : input.toISOString();
+  }
+
+  if (typeof input === 'number' && Number.isFinite(input)) {
+    const excelEpochMs = Date.UTC(1899, 11, 30);
+    const dateMs = excelEpochMs + input * 24 * 60 * 60 * 1000;
+    const dt = new Date(dateMs);
+    return Number.isNaN(dt.getTime()) ? fallback : dt.toISOString();
+  }
+
+  const text = String(input).trim();
+  if (!text) return fallback;
+
+  if (/^\d+(\.\d+)?$/.test(text)) {
+    const serial = Number(text);
+    if (Number.isFinite(serial)) {
+      const excelEpochMs = Date.UTC(1899, 11, 30);
+      const dateMs = excelEpochMs + serial * 24 * 60 * 60 * 1000;
+      const dt = new Date(dateMs);
+      if (!Number.isNaN(dt.getTime())) return dt.toISOString();
+    }
+  }
+
+  const dt = new Date(text);
   return Number.isNaN(dt.getTime()) ? fallback : dt.toISOString();
+};
+
+const normalizeHeaderKey = (key) => String(key || '')
+  .replace(/^\uFEFF/, '')
+  .replace(/[:：]/g, '')
+  .replace(/\s+/g, '')
+  .trim();
+
+const normalizeExcelRow = (row) => {
+  const normalized = {};
+  for (const [key, value] of Object.entries(row || {})) {
+    const normalizedKey = normalizeHeaderKey(key);
+    if (normalizedKey) {
+      normalized[normalizedKey] = value;
+    }
+  }
+  return normalized;
+};
+
+const getExcelValue = (row, aliases) => {
+  for (const alias of aliases) {
+    if (row[alias] !== undefined && row[alias] !== null) {
+      return row[alias];
+    }
+  }
+  return '';
 };
 
 const toUser = (row) => ({
@@ -111,6 +162,8 @@ const toActionPlan = (row) => ({
   status: row.status,
   createdAt: new Date(row.created_at).toISOString(),
 });
+
+const isValidEmail = (input) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(input || '').trim());
 
 const authMiddleware = async (req, res, next) => {
   const authHeader = req.headers.authorization;
@@ -232,6 +285,85 @@ app.get('/api/users', authMiddleware, async (_req, res) => {
   res.json(rows.map(toUser));
 });
 
+app.patch('/api/users/:id', authMiddleware, async (req, res) => {
+  const targetUserId = req.params.id;
+  const body = req.body || {};
+
+  const [operatorRows] = await pool.query('SELECT id, role FROM users WHERE id = ? LIMIT 1', [req.userId]);
+  if (!operatorRows.length || operatorRows[0].role !== 'admin') {
+    return res.status(403).json({ error: '仅管理员可编辑用户信息' });
+  }
+
+  const [targetRows] = await pool.query('SELECT * FROM users WHERE id = ? LIMIT 1', [targetUserId]);
+  if (!targetRows.length) {
+    return res.status(404).json({ error: '用户不存在' });
+  }
+
+  const updates = [];
+  const params = [];
+
+  if (body.name !== undefined) {
+    const nextName = String(body.name).trim();
+    if (!nextName) return res.status(400).json({ error: '用户名不能为空' });
+    const [exists] = await pool.query('SELECT id FROM users WHERE name = ? AND id <> ? LIMIT 1', [nextName, targetUserId]);
+    if (exists.length) return res.status(400).json({ error: '用户名已存在' });
+    updates.push('name = ?');
+    params.push(nextName);
+  }
+
+  if (body.email !== undefined) {
+    const nextEmail = String(body.email).trim().toLowerCase();
+    if (!isValidEmail(nextEmail)) return res.status(400).json({ error: '邮箱格式不正确' });
+    const [exists] = await pool.query('SELECT id FROM users WHERE LOWER(email) = ? AND id <> ? LIMIT 1', [nextEmail, targetUserId]);
+    if (exists.length) return res.status(400).json({ error: '邮箱已被使用' });
+    updates.push('email = ?');
+    params.push(nextEmail);
+  }
+
+  if (body.department !== undefined) {
+    const nextDepartment = String(body.department).trim();
+    if (!nextDepartment) return res.status(400).json({ error: '部门不能为空' });
+    updates.push('department = ?');
+    params.push(nextDepartment);
+  }
+
+  if (body.position !== undefined) {
+    const nextPosition = String(body.position).trim();
+    if (!nextPosition) return res.status(400).json({ error: '职位不能为空' });
+    updates.push('position = ?');
+    params.push(nextPosition);
+  }
+
+  if (body.role !== undefined) {
+    const nextRole = String(body.role).trim();
+    if (!['admin', 'manager', 'user'].includes(nextRole)) {
+      return res.status(400).json({ error: '角色不合法' });
+    }
+    updates.push('role = ?');
+    params.push(nextRole);
+  }
+
+  if (body.password !== undefined && String(body.password).trim() !== '') {
+    const nextPassword = String(body.password);
+    if (nextPassword.length < 6) {
+      return res.status(400).json({ error: '密码长度至少6位' });
+    }
+    const passwordHash = await bcrypt.hash(nextPassword, 10);
+    updates.push('password_hash = ?');
+    params.push(passwordHash);
+  }
+
+  if (!updates.length) {
+    return res.status(400).json({ error: '无可更新字段' });
+  }
+
+  params.push(targetUserId);
+  await pool.query(`UPDATE users SET ${updates.join(', ')} WHERE id = ?`, params);
+
+  const [rows] = await pool.query('SELECT id, name, email, department, position, role FROM users WHERE id = ? LIMIT 1', [targetUserId]);
+  return res.json(toUser(rows[0]));
+});
+
 app.get('/api/issues', authMiddleware, async (req, res) => {
   const { assigneeId } = req.query;
   const where = assigneeId ? 'WHERE i.assignee_id = ?' : '';
@@ -342,30 +474,87 @@ app.patch('/api/issues/:id', authMiddleware, async (req, res) => {
   return res.json(toIssue(rows[0]));
 });
 
-app.post('/api/issues/import', authMiddleware, async (req, res) => {
-  const rows = Array.isArray(req.body?.rows) ? req.body.rows : [];
-  const fallbackUserId = req.body?.currentUserId || req.userId;
+app.delete('/api/issues/:id', authMiddleware, async (req, res) => {
+  const issueId = req.params.id;
 
-  let created = 0;
-  let updated = 0;
-  let skipped = 0;
+  const [issueRows] = await pool.query('SELECT id, assignee_id, reporter_id FROM issues WHERE id = ? LIMIT 1', [issueId]);
+  if (!issueRows.length) {
+    return res.status(404).json({ error: '问题不存在' });
+  }
 
-  for (const row of rows) {
-    const title = String(row['标题'] || '').trim();
-    const description = String(row['描述'] || '').trim();
+  const [userRows] = await pool.query('SELECT id, role FROM users WHERE id = ? LIMIT 1', [req.userId]);
+  if (!userRows.length) {
+    return res.status(403).json({ error: '无权限删除该问题' });
+  }
+
+  const actor = userRows[0];
+  const issue = issueRows[0];
+  const canDelete = actor.role === 'admin' || actor.role === 'manager' || actor.id === issue.assignee_id || actor.id === issue.reporter_id;
+  if (!canDelete) {
+    return res.status(403).json({ error: '无权限删除该问题' });
+  }
+
+  await pool.query('DELETE FROM issues WHERE id = ?', [issueId]);
+  return res.json({ success: true });
+});
+
+const prepareImportRows = async (rows, fallbackUserId) => {
+  const checklist = [];
+  const rowsToApply = [];
+
+  let errors = 0;
+  let duplicates = 0;
+  let toCreate = 0;
+  let toUpdate = 0;
+
+  const fileIds = new Set();
+
+  for (let i = 0; i < rows.length; i += 1) {
+    const rawRow = rows[i] || {};
+    const normalizedRow = normalizeExcelRow(rawRow);
+    const rowNumberRaw = Number(rawRow.__rowNum);
+    const rowNumber = Number.isFinite(rowNumberRaw) && rowNumberRaw > 0 ? rowNumberRaw : i + 2;
+
+    const title = String(getExcelValue(normalizedRow, ['标题', 'title']) || '').trim();
+    const description = String(getExcelValue(normalizedRow, ['描述', 'description']) || '').trim();
+
     if (!title || !description) {
-      skipped += 1;
+      errors += 1;
+      checklist.push({
+        rowNumber,
+        issueId: '',
+        title: title || '(空)',
+        action: 'error',
+        message: '标题或描述为空，已跳过',
+      });
       continue;
     }
 
-    const id = String(row['问题ID'] || '').trim() || uuidv4();
-    const status = parseIssueStatus(row['状态']);
-    const priority = parseIssuePriority(row['优先级']);
-    const attemptCount = parseNumberValue(row['尝试次数'], 0);
-    const escalationLevel = parseNumberValue(row['升级级别'], 0);
+    const inputId = String(getExcelValue(normalizedRow, ['问题ID', 'id', 'issueId']) || '').trim();
+    if (inputId && fileIds.has(inputId)) {
+      errors += 1;
+      duplicates += 1;
+      checklist.push({
+        rowNumber,
+        issueId: inputId,
+        title,
+        action: 'error',
+        message: 'Excel 内存在重复问题ID，已跳过该行',
+      });
+      continue;
+    }
+    if (inputId) {
+      fileIds.add(inputId);
+    }
 
-    const reporterName = String(row['报告人'] || '').trim();
-    const assigneeName = String(row['责任人'] || '').trim();
+    const id = inputId || uuidv4();
+    const status = parseIssueStatus(getExcelValue(normalizedRow, ['状态', 'status']));
+    const priority = parseIssuePriority(getExcelValue(normalizedRow, ['优先级', 'priority']));
+    const attemptCount = parseNumberValue(getExcelValue(normalizedRow, ['尝试次数', 'attemptCount']), 0);
+    const escalationLevel = parseNumberValue(getExcelValue(normalizedRow, ['升级级别', 'escalationLevel']), 0);
+
+    const reporterName = String(getExcelValue(normalizedRow, ['报告人', 'reporterName']) || '').trim();
+    const assigneeName = String(getExcelValue(normalizedRow, ['责任人', 'assigneeName']) || '').trim();
 
     const [reporterRows] = await pool.query('SELECT id FROM users WHERE name = ? LIMIT 1', [reporterName]);
     const [assigneeRows] = await pool.query('SELECT id FROM users WHERE name = ? LIMIT 1', [assigneeName]);
@@ -373,54 +562,133 @@ app.post('/api/issues/import', authMiddleware, async (req, res) => {
     const reporterId = reporterRows[0]?.id || fallbackUserId;
     const assigneeId = assigneeRows[0]?.id || fallbackUserId;
 
-    const createdAt = parseDateValue(row['创建时间']);
-    const updatedAt = parseDateValue(row['更新时间'], createdAt);
+    const createdAt = parseDateValue(getExcelValue(normalizedRow, ['创建时间', 'createdAt']));
+    const updatedAt = parseDateValue(getExcelValue(normalizedRow, ['更新时间', 'updatedAt']), createdAt);
 
     const [exists] = await pool.query('SELECT id FROM issues WHERE id = ? LIMIT 1', [id]);
-    if (exists.length) {
+    const action = exists.length ? 'update' : 'create';
+
+    if (action === 'update') {
+      toUpdate += 1;
+      duplicates += 1;
+      checklist.push({
+        rowNumber,
+        issueId: id,
+        title,
+        action,
+        message: '检测到重复问题ID，将执行更新',
+      });
+    } else {
+      toCreate += 1;
+      checklist.push({
+        rowNumber,
+        issueId: id,
+        title,
+        action,
+        message: '将新增问题',
+      });
+    }
+
+    rowsToApply.push({
+      id,
+      title,
+      description,
+      assigneeId,
+      reporterId,
+      status,
+      priority,
+      attemptCount,
+      escalationLevel,
+      createdAt,
+      updatedAt,
+      action,
+    });
+  }
+
+  const valid = rowsToApply.length;
+  const toSkip = rows.length - valid;
+
+  return {
+    rowsToApply,
+    checklist,
+    summary: {
+      total: rows.length,
+      valid,
+      errors,
+      duplicates,
+      toCreate,
+      toUpdate,
+      toSkip,
+    },
+  };
+};
+
+app.post('/api/issues/import/preview', authMiddleware, async (req, res) => {
+  const rows = Array.isArray(req.body?.rows) ? req.body.rows : [];
+  const fallbackUserId = req.body?.currentUserId || req.userId;
+
+  const result = await prepareImportRows(rows, fallbackUserId);
+  res.json({
+    summary: result.summary,
+    checklist: result.checklist,
+  });
+});
+
+app.post('/api/issues/import', authMiddleware, async (req, res) => {
+  const rows = Array.isArray(req.body?.rows) ? req.body.rows : [];
+  const fallbackUserId = req.body?.currentUserId || req.userId;
+
+  const prepared = await prepareImportRows(rows, fallbackUserId);
+
+  let created = 0;
+  let updated = 0;
+
+  for (const row of prepared.rowsToApply) {
+    if (row.action === 'update') {
       await pool.query(
         `UPDATE issues SET title = ?, description = ?, assignee_id = ?, reporter_id = ?, status = ?, priority = ?,
          attempt_count = ?, escalation_level = ?, created_at = ?, updated_at = ?, closed_at = ? WHERE id = ?`,
         [
-          title,
-          description,
-          assigneeId,
-          reporterId,
-          status,
-          priority,
-          attemptCount,
-          escalationLevel,
-          createdAt,
-          updatedAt,
-          status === 'closed' ? updatedAt : null,
-          id,
+          row.title,
+          row.description,
+          row.assigneeId,
+          row.reporterId,
+          row.status,
+          row.priority,
+          row.attemptCount,
+          row.escalationLevel,
+          row.createdAt,
+          row.updatedAt,
+          row.status === 'closed' ? row.updatedAt : null,
+          row.id,
         ]
       );
       updated += 1;
-    } else {
-      await pool.query(
-        `INSERT INTO issues (id, title, description, assignee_id, reporter_id, status, priority, escalation_level, attempt_count, created_at, updated_at, closed_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [
-          id,
-          title,
-          description,
-          assigneeId,
-          reporterId,
-          status,
-          priority,
-          escalationLevel,
-          attemptCount,
-          createdAt,
-          updatedAt,
-          status === 'closed' ? updatedAt : null,
-        ]
-      );
-      created += 1;
+      continue;
     }
+
+    await pool.query(
+      `INSERT INTO issues (id, title, description, assignee_id, reporter_id, status, priority, escalation_level, attempt_count, created_at, updated_at, closed_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        row.id,
+        row.title,
+        row.description,
+        row.assigneeId,
+        row.reporterId,
+        row.status,
+        row.priority,
+        row.escalationLevel,
+        row.attemptCount,
+        row.createdAt,
+        row.updatedAt,
+        row.status === 'closed' ? row.updatedAt : null,
+      ]
+    );
+    created += 1;
   }
 
-  res.json({ created, updated, skipped });
+  res.json({ created, updated, skipped: prepared.summary.toSkip });
 });
 
 app.get('/api/issues/:id/updates', authMiddleware, async (req, res) => {
@@ -565,13 +833,30 @@ app.post('/api/issues/:id/closure-verifications', authMiddleware, async (req, re
 });
 
 app.post('/api/issues/:id/send-reminder', authMiddleware, async (req, res) => {
-  const assigneeEmail = String(req.body?.assigneeEmail || '');
+  const [rows] = await pool.query(
+    `SELECT i.id, u.email AS assignee_email, u.name AS assignee_name
+     FROM issues i
+     JOIN users u ON i.assignee_id = u.id
+     WHERE i.id = ? LIMIT 1`,
+    [req.params.id]
+  );
+
+  if (!rows.length) {
+    return res.status(404).json({ error: '问题不存在' });
+  }
+
+  const assigneeEmail = String(rows[0].assignee_email || '').trim();
+  const assigneeName = String(rows[0].assignee_name || '').trim();
+  if (!assigneeEmail) {
+    return res.status(400).json({ error: '责任人未配置邮箱，无法发送催促' });
+  }
+
   await pool.query(
     'INSERT INTO updates (id, issue_id, user_id, content, type) VALUES (?, ?, ?, ?, ?)',
-    [uuidv4(), req.params.id, req.userId, `已发送催促提醒 ${assigneeEmail}`.trim(), 'email_reminder']
+    [uuidv4(), req.params.id, req.userId, `已向 ${assigneeName} <${assigneeEmail}> 发送催促提醒`.trim(), 'email_reminder']
   );
   await pool.query('UPDATE issues SET updated_at = NOW() WHERE id = ?', [req.params.id]);
-  res.json({ success: true });
+  res.json({ success: true, assigneeEmail });
 });
 
 app.get('/api/performance', authMiddleware, async (req, res) => {
