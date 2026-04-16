@@ -648,72 +648,86 @@ const prepareImportRows = async (rows, fallbackUserId) => {
 };
 
 app.post('/api/issues/import/preview', authMiddleware, async (req, res) => {
-  const rows = Array.isArray(req.body?.rows) ? req.body.rows : [];
-  const fallbackUserId = req.body?.currentUserId || req.userId;
+  try {
+    const rows = Array.isArray(req.body?.rows) ? req.body.rows : [];
+    const fallbackUserId = req.body?.currentUserId || req.userId;
 
-  const result = await prepareImportRows(rows, fallbackUserId);
-  res.json({
-    summary: result.summary,
-    checklist: result.checklist,
-  });
+    const result = await prepareImportRows(rows, fallbackUserId);
+    res.json({
+      summary: result.summary,
+      checklist: result.checklist,
+    });
+  } catch (error) {
+    console.error('Import preview failed:', error);
+    res.status(500).json({ error: '导入预检失败，请稍后重试' });
+  }
 });
 
-app.post('/api/issues/import', authMiddleware, async (req, res) => {
-  const rows = Array.isArray(req.body?.rows) ? req.body.rows : [];
-  const fallbackUserId = req.body?.currentUserId || req.userId;
+const applyIssueImport = async (req, res) => {
+  try {
+    const rows = Array.isArray(req.body?.rows) ? req.body.rows : [];
+    const fallbackUserId = req.body?.currentUserId || req.userId;
 
-  const prepared = await prepareImportRows(rows, fallbackUserId);
+    const prepared = await prepareImportRows(rows, fallbackUserId);
 
-  let created = 0;
-  let updated = 0;
+    let created = 0;
+    let updated = 0;
 
-  for (const row of prepared.rowsToApply) {
-    if (row.action === 'update') {
+    for (const row of prepared.rowsToApply) {
+      if (row.action === 'update') {
+        await pool.query(
+          `UPDATE issues SET title = ?, description = ?, assignee_id = ?, reporter_id = ?, status = ?, priority = ?,
+           attempt_count = ?, escalation_level = ?, created_at = ?, updated_at = ?, closed_at = ? WHERE id = ?`,
+          [
+            row.title,
+            row.description,
+            row.assigneeId,
+            row.reporterId,
+            row.status,
+            row.priority,
+            row.attemptCount,
+            row.escalationLevel,
+            row.createdAt,
+            row.updatedAt,
+            row.status === 'closed' ? row.updatedAt : null,
+            row.id,
+          ]
+        );
+        updated += 1;
+        continue;
+      }
+
       await pool.query(
-        `UPDATE issues SET title = ?, description = ?, assignee_id = ?, reporter_id = ?, status = ?, priority = ?,
-         attempt_count = ?, escalation_level = ?, created_at = ?, updated_at = ?, closed_at = ? WHERE id = ?`,
+        `INSERT INTO issues (id, title, description, assignee_id, reporter_id, status, priority, escalation_level, attempt_count, created_at, updated_at, closed_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
+          row.id,
           row.title,
           row.description,
           row.assigneeId,
           row.reporterId,
           row.status,
           row.priority,
-          row.attemptCount,
           row.escalationLevel,
-          row.createdAt,
-          row.updatedAt,
-          row.status === 'closed' ? row.updatedAt : null,
-          row.id,
+          row.attemptCount,
+          new Date(row.createdAt),
+          new Date(row.updatedAt),
+          row.status === 'closed' ? new Date(row.updatedAt) : null,
         ]
       );
-      updated += 1;
-      continue;
+      created += 1;
     }
 
-    await pool.query(
-      `INSERT INTO issues (id, title, description, assignee_id, reporter_id, status, priority, escalation_level, attempt_count, created_at, updated_at, closed_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [
-        row.id,
-        row.title,
-        row.description,
-        row.assigneeId,
-        row.reporterId,
-        row.status,
-        row.priority,
-        row.escalationLevel,
-        row.attemptCount,
-        row.createdAt,
-        row.updatedAt,
-        row.status === 'closed' ? row.updatedAt : null,
-      ]
-    );
-    created += 1;
+    return res.json({ created, updated, skipped: prepared.summary.toSkip });
+  } catch (error) {
+    console.error('Issue import failed:', error);
+    return res.status(500).json({ error: error?.message || '导入失败，请检查数据后重试' });
   }
+};
 
-  res.json({ created, updated, skipped: prepared.summary.toSkip });
-});
+app.post('/api/issues/import', authMiddleware, applyIssueImport);
+// 兼容历史前端可能使用的旧路径（缺少末尾 t）
+app.post('/api/issues/impor', authMiddleware, applyIssueImport);
 
 app.get('/api/issues/:id/updates', authMiddleware, async (req, res) => {
   const [rows] = await pool.query(
