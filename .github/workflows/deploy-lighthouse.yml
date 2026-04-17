@@ -1,0 +1,67 @@
+name: Deploy Backend To Lighthouse
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - "server/**"
+      - "ops/deploy_ngpm_api.sh"
+      - ".github/workflows/deploy-lighthouse.yml"
+  workflow_dispatch:
+
+jobs:
+  deploy-backend:
+    runs-on: ubuntu-latest
+    env:
+      LIGHTHOUSE_HOST: ${{ secrets.LIGHTHOUSE_HOST }}
+      LIGHTHOUSE_USER: ${{ secrets.LIGHTHOUSE_USER }}
+      LIGHTHOUSE_PORT: ${{ secrets.LIGHTHOUSE_PORT }}
+      DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Validate required secrets
+        run: |
+          test -n "$LIGHTHOUSE_HOST" || (echo "LIGHTHOUSE_HOST 未配置" && exit 1)
+          test -n "$LIGHTHOUSE_USER" || (echo "LIGHTHOUSE_USER 未配置" && exit 1)
+          test -n "${{ secrets.LIGHTHOUSE_SSH_KEY }}" || (echo "LIGHTHOUSE_SSH_KEY 未配置" && exit 1)
+
+      - name: Prepare SSH
+        run: |
+          mkdir -p ~/.ssh
+          echo "${{ secrets.LIGHTHOUSE_SSH_KEY }}" > ~/.ssh/id_rsa
+          chmod 600 ~/.ssh/id_rsa
+          ssh-keyscan -p "${LIGHTHOUSE_PORT:-22}" "$LIGHTHOUSE_HOST" >> ~/.ssh/known_hosts
+
+      - name: Upload deploy files
+        run: |
+          TARGET_PATH="${DEPLOY_PATH:-/root/issue-tracker-ci}"
+          ssh -p "${LIGHTHOUSE_PORT:-22}" "$LIGHTHOUSE_USER@$LIGHTHOUSE_HOST" "mkdir -p $TARGET_PATH/server $TARGET_PATH/ops"
+          rsync -az --delete -e "ssh -p ${LIGHTHOUSE_PORT:-22}" server/ "$LIGHTHOUSE_USER@$LIGHTHOUSE_HOST:$TARGET_PATH/server/"
+          rsync -az -e "ssh -p ${LIGHTHOUSE_PORT:-22}" ops/deploy_ngpm_api.sh "$LIGHTHOUSE_USER@$LIGHTHOUSE_HOST:$TARGET_PATH/ops/deploy_ngpm_api.sh"
+
+      - name: Deploy on lighthouse server
+        run: |
+          TARGET_PATH="${DEPLOY_PATH:-/root/issue-tracker-ci}"
+          ssh -p "${LIGHTHOUSE_PORT:-22}" "$LIGHTHOUSE_USER@$LIGHTHOUSE_HOST" \
+            "chmod +x $TARGET_PATH/ops/deploy_ngpm_api.sh && \
+            DB_HOST='${{ secrets.DB_HOST }}' \
+            DB_PORT='${{ secrets.DB_PORT }}' \
+            DB_USER='${{ secrets.DB_USER }}' \
+            DB_PASSWORD='${{ secrets.DB_PASSWORD }}' \
+            DB_NAME='${{ secrets.DB_NAME }}' \
+            FRONTEND_ORIGIN='${{ secrets.FRONTEND_ORIGIN }}' \
+            JWT_SECRET='${{ secrets.JWT_SECRET }}' \
+            AUTO_REMINDER_INTERVAL_MS='${{ secrets.AUTO_REMINDER_INTERVAL_MS }}' \
+            AUTO_ESCALATE_AFTER_REMINDERS='${{ secrets.AUTO_ESCALATE_AFTER_REMINDERS }}' \
+            APP_NAME='${{ secrets.APP_NAME }}' \
+            HOST_PORT='${{ secrets.HOST_PORT }}' \
+            MYSQL_CONTAINER_NAME='${{ secrets.MYSQL_CONTAINER_NAME }}' \
+            bash $TARGET_PATH/ops/deploy_ngpm_api.sh $TARGET_PATH/server"
+
+      - name: Print endpoint
+        run: |
+          PORT="${{ secrets.HOST_PORT }}"
+          if [ -z "$PORT" ]; then PORT=6002; fi
+          echo "部署完成，请访问: http://$LIGHTHOUSE_HOST:$PORT/api/health"
