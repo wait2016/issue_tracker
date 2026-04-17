@@ -3,8 +3,10 @@ const cors = require('cors');
 const mysql = require('mysql2/promise');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
+const nodemailer = require('nodemailer');
 const { v4: uuidv4 } = require('uuid');
 const fs = require('fs');
+
 const path = require('path');
 require('dotenv').config();
 
@@ -169,7 +171,57 @@ const toActionPlan = (row) => ({
 const isValidEmail = (input) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(input || '').trim());
 const AUTO_REMINDER_INTERVAL_MS = Number(process.env.AUTO_REMINDER_INTERVAL_MS || 60000);
 const AUTO_ESCALATE_AFTER_REMINDERS = Number(process.env.AUTO_ESCALATE_AFTER_REMINDERS || 3);
+const SMTP_HOST = String(process.env.SMTP_HOST || '').trim();
+const SMTP_PORT = Number(process.env.SMTP_PORT || 587);
+const SMTP_SECURE = String(process.env.SMTP_SECURE || 'false').toLowerCase() === 'true';
+const SMTP_USER = String(process.env.SMTP_USER || '').trim();
+const SMTP_PASS = String(process.env.SMTP_PASS || '').trim();
+const FROM_EMAIL = String(process.env.FROM_EMAIL || '').trim();
+const MAIL_ENABLED = Boolean(SMTP_HOST && SMTP_USER && SMTP_PASS && FROM_EMAIL);
 let isAutoReminderRunning = false;
+
+const mailTransporter = MAIL_ENABLED
+  ? nodemailer.createTransport({
+      host: SMTP_HOST,
+      port: SMTP_PORT,
+      secure: SMTP_SECURE,
+      auth: {
+        user: SMTP_USER,
+        pass: SMTP_PASS,
+      },
+    })
+  : null;
+
+if (!MAIL_ENABLED) {
+  console.warn('[Mail] SMTP 未完整配置，催促邮件将只记录日志不会真实发送');
+}
+
+const sendReminderEmail = async ({ toEmail, toName, issueTitle, issueId, reminderType }) => {
+  if (!mailTransporter) {
+    return { sent: false, reason: 'SMTP 未配置' };
+  }
+
+  try {
+    await mailTransporter.sendMail({
+      from: FROM_EMAIL,
+      to: toEmail,
+      subject: `【问题催促】${issueTitle || `问题 ${issueId}`}`,
+      text: [
+        `您好，${toName || '同事'}：`,
+        '',
+        `您负责的问题「${issueTitle || issueId}」收到${reminderType}催促，请尽快处理。`,
+        `问题ID：${issueId}`,
+        '',
+        '此邮件由问题跟踪系统自动发送。',
+      ].join('\n'),
+    });
+    return { sent: true };
+  } catch (error) {
+    console.error('[Mail] 发送催促邮件失败:', error);
+    return { sent: false, reason: error?.message || '邮件发送失败' };
+  }
+};
+
 
 const ensureSchemaUpdates = async () => {
   const patchStatements = [
@@ -862,7 +914,9 @@ const processAutoReminders = async () => {
          ap.auto_escalated_at,
          i.status AS issue_status,
          i.reporter_id,
+         i.title AS issue_title,
          u.email AS assignee_email,
+
          u.name AS assignee_name
        FROM action_plans ap
        JOIN issues i ON ap.issue_id = i.id
@@ -885,16 +939,23 @@ const processAutoReminders = async () => {
 
         const nextReminderCount = Number(plan.reminder_count || 0) + 1;
 
+        const mailResult = await sendReminderEmail({
+          toEmail: assigneeEmail,
+          toName: assigneeName,
+          issueTitle: plan.issue_title,
+          issueId: plan.issue_id,
+          reminderType: `自动第${nextReminderCount}次`,
+        });
+
+        const reminderLog = mailResult.sent
+          ? `【自动催促#${nextReminderCount}】已向 ${assigneeName} <${assigneeEmail}> 发送邮件提醒`
+          : `【自动催促#${nextReminderCount}】邮件发送失败（${mailResult.reason}），已记录催促`;
+
         await pool.query(
           'INSERT INTO updates (id, issue_id, user_id, content, type) VALUES (?, ?, ?, ?, ?)',
-          [
-            uuidv4(),
-            plan.issue_id,
-            actorId,
-            `【自动催促#${nextReminderCount}】已向 ${assigneeName} <${assigneeEmail}> 发送催促提醒`,
-            'email_reminder',
-          ]
+          [uuidv4(), plan.issue_id, actorId, reminderLog, 'email_reminder']
         );
+
         await pool.query('UPDATE issues SET updated_at = NOW() WHERE id = ?', [plan.issue_id]);
         await pool.query(
           'UPDATE action_plans SET reminder_count = ?, last_reminded_at = NOW() WHERE id = ?',
@@ -983,7 +1044,7 @@ app.post('/api/issues/:id/send-reminder', authMiddleware, async (req, res) => {
   }
 
   const [rows] = await pool.query(
-    `SELECT i.id, i.status, u.email AS assignee_email, u.name AS assignee_name
+    `SELECT i.id, i.title, i.status, u.email AS assignee_email, u.name AS assignee_name
      FROM issues i
      JOIN users u ON i.assignee_id = u.id
      WHERE i.id = ? LIMIT 1`,
@@ -1005,13 +1066,31 @@ app.post('/api/issues/:id/send-reminder', authMiddleware, async (req, res) => {
     return res.status(400).json({ error: '行动计划负责人未配置邮箱，无法发送催促' });
   }
 
+  const mailResult = await sendReminderEmail({
+    toEmail: assigneeEmail,
+    toName: assigneeName,
+    issueTitle: issue.title,
+    issueId: req.params.id,
+    reminderType: '管理员手工',
+  });
+
+  const reminderLog = mailResult.sent
+    ? `已向 ${assigneeName} <${assigneeEmail}> 发送催促邮件`.trim()
+    : `尝试向 ${assigneeName} <${assigneeEmail}> 发送催促邮件失败（${mailResult.reason}）`.trim();
+
   await pool.query(
     'INSERT INTO updates (id, issue_id, user_id, content, type) VALUES (?, ?, ?, ?, ?)',
-    [uuidv4(), req.params.id, req.userId, `已向 ${assigneeName} <${assigneeEmail}> 发送催促提醒`.trim(), 'email_reminder']
+    [uuidv4(), req.params.id, req.userId, reminderLog, 'email_reminder']
   );
   await pool.query('UPDATE issues SET updated_at = NOW() WHERE id = ?', [req.params.id]);
+
+  if (!mailResult.sent) {
+    return res.status(502).json({ error: `邮件发送失败：${mailResult.reason}` });
+  }
+
   res.json({ success: true, assigneeEmail });
 });
+
 
 app.get('/api/performance', authMiddleware, async (req, res) => {
   const userId = req.query.userId ? String(req.query.userId) : null;

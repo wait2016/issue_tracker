@@ -39,6 +39,15 @@
 - `AUTO_REMINDER_INTERVAL_MS`（默认 `60000`）
 - `AUTO_ESCALATE_AFTER_REMINDERS`（默认 `3`）
 
+邮件（要启用真实催促邮件必须配置）：
+- `SMTP_HOST`
+- `SMTP_PORT`（常见 `465` 或 `587`）
+- `SMTP_SECURE`（`true/false`）
+- `SMTP_USER`
+- `SMTP_PASS`
+- `FROM_EMAIL`（如 `问题跟踪系统 <alert@example.com>`）
+
+
 > 若不填 `DB_HOST/DB_PASSWORD`，脚本会尝试从 `ngpm-mysql` 容器自动探测。
 
 ### 3) 触发方式

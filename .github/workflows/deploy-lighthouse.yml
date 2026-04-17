@@ -55,10 +55,17 @@ jobs:
             JWT_SECRET='${{ secrets.JWT_SECRET }}' \
             AUTO_REMINDER_INTERVAL_MS='${{ secrets.AUTO_REMINDER_INTERVAL_MS }}' \
             AUTO_ESCALATE_AFTER_REMINDERS='${{ secrets.AUTO_ESCALATE_AFTER_REMINDERS }}' \
+            SMTP_HOST='${{ secrets.SMTP_HOST }}' \
+            SMTP_PORT='${{ secrets.SMTP_PORT }}' \
+            SMTP_SECURE='${{ secrets.SMTP_SECURE }}' \
+            SMTP_USER='${{ secrets.SMTP_USER }}' \
+            SMTP_PASS='${{ secrets.SMTP_PASS }}' \
+            FROM_EMAIL='${{ secrets.FROM_EMAIL }}' \
             APP_NAME='${{ secrets.APP_NAME }}' \
             HOST_PORT='${{ secrets.HOST_PORT }}' \
             MYSQL_CONTAINER_NAME='${{ secrets.MYSQL_CONTAINER_NAME }}' \
             bash $TARGET_PATH/ops/deploy_ngpm_api.sh $TARGET_PATH/server"
+
 
       - name: Print endpoint
         run: |
